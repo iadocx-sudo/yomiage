@@ -206,10 +206,11 @@ function snap(p){ // move to a natural break just before p
 
 /* ---------- native app bridge (Android APK) ---------- */
 let NATIVE=null;try{if(window.YomiageNative&&YomiageNative.isNative())NATIVE=YomiageNative}catch(e){}
-let nst=null,lastDone=null;
+let nst=null,lastDone=null,natText=null,lastNat=null; // natText＝Android側に渡してある文章
 function nativePlay(p){
   build();
   NATIVE.play(JSON.stringify({text:ed.value,chunks:chunks.map(c=>[c.s,c.e]),start:p,rate:S.rate,cps:S.cps,back:S.back,fwd:S.fwd,voice:S.voice||"",title:curTitle||"よみあげノート"}));
+  natText=ed.value;lastNat=null;
   pos=p;uttBase=p;uttLen=0;nst=Object.assign(nst||{},{playing:true,pos:p,base:p,len:0});ui();
 }
 function nativePoll(){
@@ -217,6 +218,8 @@ function nativePoll(){
   if(lastDone===null)lastDone=nst.done;
   if(nst.done!==lastDone){lastDone=nst.done;if(playing){playing=false;pos=ed.value.length;persist();toast("最後まで読みました")}}
   else if(playing!==nst.playing){playing=nst.playing;pos=nst.pos;persist()}
+  else if(!playing&&natText===ed.value&&lastNat!==null&&nst.pos!==lastNat&&nst.pos!==pos){pos=nst.pos;persist()} // 一時停止中にイヤホンで動かした分
+  lastNat=playing?null:nst.pos;
   uttBase=nst.base;uttLen=nst.len;
   if(nst.cps&&Math.abs(nst.cps-S.cps)>0.05){S.cps=+nst.cps.toFixed(2);saveS()}
   ui();
@@ -330,11 +333,12 @@ function play(){
 }
 function stop(){if(NATIVE){try{nst=JSON.parse(NATIVE.state())}catch(e){}NATIVE.pause()}pos=curPos();playing=false;token++;queued=0;if(synth)synth.cancel();keepAlive(false);releaseWake();ui();persist()}
 function finish(){playing=false;pos=ed.value.length;keepAlive(false);releaseWake();ui();persist();toast("最後まで読みました")}
+function natSeek(p){if(NATIVE&&natText===ed.value&&typeof NATIVE.seek==="function")try{NATIVE.seek(p);lastNat=null}catch(e){}} // 一時停止中の移動をAndroid側にも伝える
 function skip(dir){
   const sec=dir<0?S.back:S.fwd;
   const chars=Math.round(sec*S.cps*S.rate);
   let p=curPos()+dir*chars; p=Math.max(0,Math.min(ed.value.length,p)); p=snap(p);
-  if(playing)speakFrom(p); else {pos=p;ui();persist()}
+  if(playing)speakFrom(p); else {pos=p;natSeek(p);ui();persist()}
   toast((dir<0?"◀ ":"▶ ")+sec+"秒（約"+chars+"字）");
 }
 $("play").onclick=()=>playing?stop():play();
@@ -347,7 +351,7 @@ document.addEventListener("visibilitychange",()=>{if(document.visibilityState===
 
 /* progress bar seek */
 const bar=$("bar");
-function seekEv(ev){const r=bar.getBoundingClientRect();const x=Math.max(0,Math.min(1,(ev.clientX-r.left)/r.width));const p=snap(Math.round(x*ed.value.length));if(playing)speakFrom(p);else{pos=p;ui()}}
+function seekEv(ev){const r=bar.getBoundingClientRect();const x=Math.max(0,Math.min(1,(ev.clientX-r.left)/r.width));const p=snap(Math.round(x*ed.value.length));if(playing)speakFrom(p);else{pos=p;natSeek(p);ui()}}
 bar.addEventListener("pointerdown",ev=>{seekEv(ev);bar.setPointerCapture(ev.pointerId)});
 bar.addEventListener("pointermove",ev=>{if(ev.buttons&&!playing)seekEv(ev)});
 bar.addEventListener("pointerup",ev=>{if(playing)seekEv(ev);persist()});
@@ -427,9 +431,13 @@ async function findGist(){
     if(list.length<100)break}
   return null;
 }
+const ouOf=x=>+x.ou||+x.updated||0;
 function merge(rItems,rTombs){
   const T=Object.assign({},rTombs);for(const k in tombs)T[k]=Math.max(T[k]||0,tombs[k]);
-  const M={};for(const it of [...rItems,...items]){if(!it||typeof it.body!=="string")continue;const o=M[it.id];if(!o||(+it.updated||0)>(+o.updated||0))M[it.id]=it}
+  // 文章（updated）と、並び順・ピン（ou）は別々に新しい方を残す。ouが無い古いデータはupdatedで比べる
+  const M={};for(const it of [...rItems,...items]){if(!it||typeof it.body!=="string")continue;const o=M[it.id];if(!o){M[it.id]=it;continue}
+    const c=(+it.updated||0)>(+o.updated||0)?it:o,d=ouOf(it)>ouOf(o)?it:o;
+    M[it.id]=c===d?c:Object.assign({},c,{pinned:d.pinned,order:d.order,ou:ouOf(d)})}
   const cut=Date.now()-120*864e5;for(const k in T)if(T[k]<cut)delete T[k];
   items=Object.values(M).filter(it=>!(T[it.id]>=(+it.updated||0)));tombs=T;
 }
@@ -480,7 +488,8 @@ async function doSave(ex){
   const title=$("saveTitle").value.trim()||"無題";
   const now=Date.now();
   let it;
-  if(ex){it=Object.assign(ex,{title,body:ed.value,updated:now})}
+  if(ex)ex=items.find(x=>x.id===ex.id)||null; // 保存画面を開いている間に同期で入れ替わった場合
+  if(ex){it=Object.assign(ex,{ou:ouOf(ex),title,body:ed.value,updated:now})}
   else{const minO=items.filter(x=>!x.pinned).reduce((m,x)=>Math.min(m,x.order),1);it={id:newId(),title,body:ed.value,pinned:false,order:minO-1,updated:now};items.push(it)}
   curId=it.id; curTitle=title; sortItems(); cacheItems(); persist(); closeSheets(); ui(); toast("保存しました");
   remotePut(it);
@@ -523,7 +532,7 @@ function renderList(){
   addBackup(body);
 }
 function swap(list,a,b){if(b<0||b>=list.length)return;list.forEach((x,i)=>x.order=i);[list[a].order,list[b].order]=[list[b].order,list[a].order];commit(list)}
-function commit(changed){const now=Date.now();changed.forEach(x=>x.updated=now);sortItems();cacheItems();renderList();ui();schedulePush()}
+function commit(changed){const now=Date.now();changed.forEach(x=>x.ou=now);sortItems();cacheItems();renderList();ui();schedulePush()}
 
 /* backup export / import */
 function addBackup(body){
@@ -544,7 +553,8 @@ $("bkfile").onchange=async e=>{
   const f=e.target.files[0];if(!f)return;e.target.value="";
   try{const j=JSON.parse(await f.text());const list=Array.isArray(j)?j:j.items;if(!Array.isArray(list))throw 0;
     let n=0;const have=new Set(items.map(x=>x.id));
-    list.forEach(x=>{if(x&&typeof x.body==="string"&&!have.has(x.id)){items.push({id:x.id||newId(),title:String(x.title||"無題"),body:x.body,pinned:!!x.pinned,order:+x.order||0,updated:+x.updated||Date.now()});n++}});
+    const now=Date.now(); // 今の時刻にしないと、同期したときに「削除済み」と判断されて消える
+    list.forEach(x=>{if(x&&typeof x.body==="string"&&!have.has(x.id)){const id=x.id||newId();items.push({id,title:String(x.title||"無題"),body:x.body,pinned:!!x.pinned,order:+x.order||0,updated:now});delete tombs[id];n++}});
     sortItems();cacheItems();renderList();ui();schedulePush();toast(n+"件を追加しました");
   }catch(_){toast("バックアップファイルを読み込めませんでした")}
 };
