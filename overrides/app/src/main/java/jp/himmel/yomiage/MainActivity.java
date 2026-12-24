@@ -97,6 +97,7 @@ public class MainActivity extends Activity {
             }
         });
 
+        Engine.get(this).cmd = c -> runOnUiThread(() -> { if (wv != null) wv.evaluateJavascript("window.__ynCmd&&__ynCmd('" + c + "')", null); });
         handleShare(getIntent());
         wv.loadUrl(APP_URL);
 
@@ -146,6 +147,9 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        Engine en = Engine.get(this);
+        en.cmd = null;
+        if (en.ext && en.playing) en.hold(false, en.title, en.rate); // 音を鳴らす画面が無くなるので常駐も終える
         if (wv != null) { wv.destroy(); wv = null; }
         super.onDestroy();
     }
@@ -164,6 +168,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void setRate(final double r) { main(() -> e().setRate((float) r)); }
         @JavascriptInterface public void setVoice(final String v) { main(() -> e().setVoice(v)); }
         @JavascriptInterface public void setSkip(final int b, final int f) { main(() -> e().setSkip(b, f)); }
+        @JavascriptInterface public void hold(final boolean on, final String t, final double r) { main(() -> e().hold(on, t, (float) r)); }
         @JavascriptInterface public String state() { return e().stateJson(); }
         @JavascriptInterface public String voices() { return e().voicesJson(); }
 

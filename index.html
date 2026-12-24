@@ -34,6 +34,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .top{display:flex;align-items:center;gap:8px;padding-block:10px 6px;min-height:40px}
 .top .name{flex:1;min-width:0;font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .top .name small{font-weight:400;color:var(--mute);margin-left:6px}
+#aiChip{font-size:12px;padding:5px 11px}
 .sync{font-size:11px;color:var(--mute);padding:3px 8px;border:1px solid var(--line);border-radius:99px;white-space:nowrap}
 .paper{flex:1;min-height:0;background:var(--paper);border-radius:14px;border:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
 textarea{flex:1;min-height:0;width:100%;border:0;resize:none;background:transparent;color:var(--ink);font:inherit;font-size:17px;line-height:1.8;padding:14px 16px;outline:none}
@@ -95,11 +96,12 @@ input[type=text],select{font:inherit;font-size:16px;color:var(--ink);background:
 <div class="app">
   <div class="top">
     <div class="name" id="docName">新しいテキスト</div>
+    <button class="chip" id="aiChip" aria-pressed="false">✨AIの声</button>
     <span class="sync" id="sync">端末に保存</span>
   </div>
   <div class="paper">
     <textarea id="ed" spellcheck="false" placeholder="ここに読み上げる文章を貼り付けるか、下の「読込」から .txt ファイルを開いてください。
-文字を選択してから再生すると、選択した位置から読み上げます。"></textarea>
+文章をタップすると、その場所から読み上げます。"></textarea>
     <div class="now">
       <p id="cur">停止中</p>
       <div class="bar" id="bar" role="slider" aria-label="読み上げ位置" tabindex="0"><i id="fill"></i><em id="knob"></em></div>
@@ -145,6 +147,13 @@ input[type=text],select{font:inherit;font-size:16px;color:var(--ink);background:
     <label class="f">声（日本語の音声）<select id="voice"></select></label>
     <div class="row"><button class="btn" id="testVoice">この声で試す</button></div>
     <p class="note" id="voiceNote"></p>
+    <div class="group" style="margin:8px 0 -6px">AIの声（Gemini）</div>
+    <div class="row"><button class="chip" id="aiOn">AIの声：オフ</button></div>
+    <label class="f">AIの声の種類<select id="aiVoice"></select></label>
+    <div class="row"><button class="btn" id="aiTest">AIの声を試す</button></div>
+    <p class="note" id="aiNote2"></p>
+    <p class="note">抑揚のある自然な声で読みます。毎日チェックに入れたGeminiのキーを使います。文章はGoogleに送られ、無料枠ではサービスの改善に使われることがあるので、仕事の機密には使わないでください。無料枠が切れたときや電波がないときは、端末の声に切り替えて続けます。</p>
+    <div class="f" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mute)">本文をタップしたとき<div class="seg" id="segTap"></div></div>
     <div class="f" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mute)">戻るボタンの秒数<div class="seg" id="segBack"></div></div>
     <div class="f" style="display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mute)">進むボタンの秒数<div class="seg" id="segFwd"></div></div>
     <p class="note">秒数は「いまの速度で聞いた時間」です。2倍速で20秒戻ると、等倍の約40秒分の文字が戻ります。読み上げ速度は再生しながら自動で学習し、精度が上がります（現在の推定：等倍で毎秒 <b id="cpsNow">-</b> 字）。</p>
@@ -167,7 +176,7 @@ const SECS=[10,20,30];
 const LS={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 
 /* ---------- settings ---------- */
-const S=Object.assign({rate:2,back:20,fwd:20,voice:"",cps:7},LS.get("yn.settings",{}));
+const S=Object.assign({rate:2,back:20,fwd:20,voice:"",cps:7,ai:false,aiVoice:"Sulafat",tap:"play"},LS.get("yn.settings",{}));
 const saveS=()=>LS.set("yn.settings",S);
 
 /* ---------- state ---------- */
@@ -253,8 +262,121 @@ $("voice").onchange=e=>{S.voice=e.target.value;saveS();if(NATIVE){NATIVE.setVoic
 $("testVoice").onclick=()=>{if(!synth)return;stop();const u=new SpeechSynthesisUtterance("この声で読み上げます。速度は"+S.rate+"倍です。");applyVoice(u);synth.speak(u)};
 function applyVoice(u){u.lang="ja-JP";u.rate=S.rate;const v=voices.find(v=>v.voiceURI===S.voice);if(v)u.voice=v}
 
+/* ---------- AIの声（Gemini）。本文を数分ぶんずつ音声にして順に流す。使えないときは端末の声に切り替えて続ける ---------- */
+const AI_MODELS=["gemini-3.8-flash-tts","gemini-3.8-flash-lite-tts"];
+const AI_VOICES=[["Sulafat","女性・あたたかい"],["Aoede","女性・さわやか"],["Leda","女性・若々しい"],["Kore","女性・はっきり"],["Achird","男性・親しみやすい"],["Algieba","男性・なめらか"],["Charon","男性・落ち着いた解説"],["Puck","男性・明るい"]];
+const AI_STYLE="warm, natural podcast narration with expressive intonation";
+const ai={act:false,segs:[],text:"",voice:"",i:0,au:new Audio(),wait:false,sw:false,gen:0,times:{},rest:LS.get("yn.airest",{}),key:"",extAt:0};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const aiUsable=()=>S.ai&&AI_MODELS.some(m=>!(ai.rest[m]>Date.now()));
+const aiW=c=>"。！？!?\n".includes(c)?4:"、，".includes(c)?2.5:/\s/.test(c)?.3:/[一-龠々0-9０-９]/.test(c)?1.7:1; // 位置の推定用：1文字にかかる時間の目安
+function aiSum(t){const a=[0];for(let i=0;i<t.length;i++)a.push(a[i]+aiW(t[i]));return a}
+function aiFrac(g,p){g.w=g.w||aiSum(ai.text.slice(g.s,g.e));return g.w[Math.max(0,Math.min(g.w.length-1,p-g.s))]/(g.w[g.w.length-1]||1)}
+function aiPos(){
+  const g=ai.segs[ai.i];if(!g)return pos;const d=ai.au.duration;if(ai.wait||ai.sw||!d||!isFinite(d))return pos;
+  aiFrac(g,g.s);const x=ai.au.currentTime/d*g.w[g.w.length-1];let lo=0,hi=g.w.length-1;while(lo<hi){const m=(lo+hi+1)>>1;if(g.w[m]<=x)lo=m;else hi=m-1}
+  return pos=g.s+lo;
+}
+function aiSplit(p){ // 最初は短く（すぐ鳴らす）、あとは長く（回数の節約）
+  build();const out=[],size=[140,350,700,900];let c=null;
+  for(let i=chunkAt(p);i<chunks.length;i++){const s=Math.max(p,chunks[i].s),e=chunks[i].e,lim=size[Math.min(out.length,3)];
+    if(c&&e-c.s>lim){out.push(c);c=null}
+    if(c)c.e=e;else c={s,e}}
+  if(c)out.push(c);return out;
+}
+/* Geminiのキー：毎日チェックに入れてあるものを使う（同じブラウザの保存場所か、同じGitHubの非公開Gistから） */
+async function aiKey(){
+  if(ai.key)return ai.key;
+  try{const k=((LS.get("dc.data",{}).settings||{}).gemini||{}).key;if(k)return ai.key=k}catch(e){}
+  const un=s=>{try{return decodeURIComponent(escape(atob(String(s).slice(3)))).split("").reverse().join("")}catch(e){return ""}};
+  const kept=LS.get("yn.aik","");if(kept&&(ai.key=un(kept)))return ai.key;
+  if(gh.token)for(let p=1;p<=5;p++){const list=await ghFetch("/gists?per_page=100&page="+p),g=list.find(x=>x.files&&x.files["daily-check.json"]);
+    if(g){const f=(await ghFetch("/gists/"+g.id)).files["daily-check.json"];const t=f.truncated?await (await fetch(f.raw_url,{cache:"no-store"})).text():f.content;
+      const z=((JSON.parse(t).settings||{}).gemini||{}).k2;if(z&&(ai.key=un(z))){LS.set("yn.aik",z);return ai.key}}
+    if(list.length<100)break}
+  throw new Error("Geminiのキーが見つかりません。毎日チェックの「AIの設定」に入れると使えます");
+}
+const aiDB=new Promise(r=>{try{const q=indexedDB.open("yn-ai",1);q.onupgradeneeded=()=>q.result.createObjectStore("a",{keyPath:"k"});q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}catch(e){r(null)}});
+const aiReq=(mode,f)=>aiDB.then(db=>db&&new Promise(r=>{try{const t=db.transaction("a",mode),q=f(t.objectStore("a"));t.oncomplete=()=>r(q&&q.result);t.onerror=t.onabort=()=>r(null)}catch(e){r(null)}}));
+async function aiKeep(k,blob){ // 作った音声は新しい16個だけ端末に残す（聞き直しで無料枠を使わない）
+  await aiReq("readwrite",s=>s.put({k,blob,t:Date.now()}));const ks=await aiReq("readonly",s=>s.getAllKeys());if(!ks||ks.length<=16)return;
+  const all=[];await aiReq("readonly",s=>{const q=s.openCursor();q.onsuccess=()=>{const c=q.result;if(c){all.push([c.value.t,c.key]);c.continue()}}});
+  all.sort((a,b)=>b[0]-a[0]);await aiReq("readwrite",s=>{all.slice(16).forEach(x=>s.delete(x[1]))});
+}
+function aiWav(b64){
+  const bin=atob(b64),n=bin.length,u=new Uint8Array(n);for(let i=0;i<n;i++)u[i]=bin.charCodeAt(i);
+  if(bin.slice(0,4)==="RIFF")return new Blob([u],{type:"audio/wav"});
+  const h=new DataView(new ArrayBuffer(44)),w=(o,s)=>{for(let i=0;i<s.length;i++)h.setUint8(o+i,s.charCodeAt(i))};
+  w(0,"RIFF");h.setUint32(4,36+n,true);w(8,"WAVEfmt ");h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,1,true);h.setUint32(24,24000,true);h.setUint32(28,48000,true);h.setUint16(32,2,true);h.setUint16(34,16,true);w(36,"data");h.setUint32(40,n,true);
+  return new Blob([h,u],{type:"audio/wav"});
+}
+async function aiSynth(text,voice,live){
+  const k=voice+"|"+text,hit=await aiReq("readonly",s=>s.get(k));if(hit&&hit.blob)return hit.blob;
+  let why="AIの声が使えません";
+  for(const model of AI_MODELS){
+    for(let n=0;n<3&&!(ai.rest[model]>Date.now());n++){
+      const key=await aiKey();
+      const tm=()=>ai.times[model]=(ai.times[model]||[]).filter(t=>Date.now()-t<61000);
+      while(tm().length>=3&&!(ai.rest[model]>Date.now())){await sleep(500);if(!live())throw new Error("stop")} // 無料枠はモデルごとに1分3回まで
+      if(ai.rest[model]>Date.now()){why="今日の無料枠を使い切りました";break}
+      tm().push(Date.now());
+      const ac=new AbortController(),to=setTimeout(()=>ac.abort(),150000);let r,j={};
+      try{
+        r=await fetch("https://generativelanguage.googleapis.com/v1beta/interactions",{method:"POST",signal:ac.signal,headers:{"Content-Type":"application/json","x-goog-api-key":key},
+          body:JSON.stringify({model,input:[{type:"user_input",content:[{type:"text",text:text.replace(/</g,"〈").replace(/>/g,"〉"),annotations:[{type:"speech_metadata",style:AI_STYLE}]}]}],response_format:{type:"audio"},generation_config:{speech_config:[{voice}]}})});
+        j=await r.json().catch(()=>({}));
+      }catch(e){why=navigator.onLine===false?"電波がありません":"通信エラー";if(!live())throw e;if(navigator.onLine===false)throw new Error(why);await sleep(2000);continue}finally{clearTimeout(to)}
+      if(r.ok){let b="";(j.steps||[]).forEach(s=>{if(s.type==="model_output")(s.content||[]).forEach(c=>{if(c.type==="audio"&&c.data)b=c.data})});
+        if(b){const blob=aiWav(b);aiKeep(k,blob);return blob}why="音声が返ってきませんでした";continue}
+      const m=JSON.stringify(j);why="Gemini "+r.status;ai.last=r.status+" "+(((j.error||{}).message)||"").slice(0,160);
+      if(r.status===429){why="今日の無料枠を使い切りました";const s=(m.match(/retry in ([\d.]+)s/i)||m.match(/"retryDelay":"([\d.]+)s/)||[])[1];
+        if(/per.?day|daily/i.test(m)||!s||+s>70||n===2){ai.rest[model]=Date.now()+3*3600000;LS.set("yn.airest",ai.rest);break}
+        await sleep((+s+1)*1000);if(!live())throw new Error("stop");continue}
+      if(r.status===401||r.status===403||/API.?key/i.test(m)){ai.key="";if(n===0){LS.set("yn.aik","");continue}throw new Error("Geminiのキーが使えません（"+r.status+"）")}
+      if(r.status>=500){await sleep(3000);continue}
+      break; // このモデルでは受け付けない → 次のモデル
+    }
+  }
+  throw new Error(why);
+}
+function aiLoad(i){ // 今の分と、その先2つを用意する
+  const gen=ai.gen;
+  for(let j=i;j<Math.min(ai.segs.length,i+3);j++){const g=ai.segs[j];if(g.st)continue;g.st="load";
+    aiSynth(ai.text.slice(g.s,g.e),ai.voice,()=>gen===ai.gen&&playing&&ai.act).then(b=>{g.url=URL.createObjectURL(b);g.st="ok"},e=>{g.st=e.message==="stop"?"":"ng";g.why=e.message})
+      .then(()=>{if(gen!==ai.gen){if(g.url)URL.revokeObjectURL(g.url);return}if(playing&&ai.act&&ai.wait&&ai.i===j)aiGo(j,pos)});}
+}
+function aiGo(i,p){
+  const g=ai.segs[i];if(!g){ai.act=false;aiHold(false);finish();return}
+  ai.i=i;pos=Math.max(g.s,Math.min(p,g.e));
+  if(g.st==="ng"){aiDown(g.why);return}
+  if(!g.url){ai.wait=true;ai.au.pause();aiLoad(i);ui();return}
+  ai.wait=false;ai.sw=true;const a=ai.au,f=aiFrac(g,pos);
+  a.onloadedmetadata=()=>{if(f>0)a.currentTime=f*a.duration;a.playbackRate=S.rate;a.play().then(()=>{ai.sw=false;ui()},e=>{ai.sw=false;if(e.name==="NotAllowedError"){stop();toast("もう一度、再生を押してください")}})};
+  a.defaultPlaybackRate=S.rate;if("preservesPitch" in a)a.preservesPitch=true;a.src=g.url;aiLoad(i);ui();
+}
+ai.au.onended=()=>{if(ai.act&&playing){const n=ai.i+1;aiGo(n,ai.segs[n]?ai.segs[n].s:0)}};
+ai.au.onerror=()=>{if(ai.act&&playing&&ai.au.src)aiDown("再生できませんでした")};
+ai.au.onpause=()=>{if(ai.act&&playing&&!ai.sw&&!ai.wait&&!ai.au.ended){ai.extAt=Date.now();stop()}}; // 電話や他のアプリの音で止められた
+function aiDown(why){const p=pos;ai.act=false;ai.gen++;ai.segs.forEach(g=>g.url&&URL.revokeObjectURL(g.url));ai.segs=[];ai.au.pause();aiHold(false);toast((why||"AIの声が使えません")+"。端末の声で続けます");aiSkip=true;speakFrom(p);aiSkip=false}
+let aiSkip=false;
+function aiFrom(p){
+  if(NATIVE&&!ai.act){try{NATIVE.pause()}catch(e){}}
+  token++;queued=0;if(synth)synth.cancel();
+  ai.act=true;aiHold(true);
+  if(ai.text===ed.value&&ai.voice===S.aiVoice){const j=ai.segs.findIndex(g=>p>=g.s&&p<g.e&&(g.url||g.st==="load"));if(j>=0){aiGo(j,p);return}}
+  ai.gen++;ai.segs.forEach(g=>g.url&&URL.revokeObjectURL(g.url));ai.text=ed.value;ai.voice=S.aiVoice;ai.segs=aiSplit(p);aiGo(0,p);
+}
+function aiHold(on){if(NATIVE&&typeof NATIVE.hold==="function")try{NATIVE.hold(on,curTitle||"よみあげノート",S.rate)}catch(e){}} // 画面オフや別アプリ中も続けるための常駐（新しいAPKのみ）
+window.__ynCmd=c=>{if(c==="play"){if(!playing)play()}else if(c==="pause"){if(playing)stop()}else if(c==="back")skip(-1);else if(c==="fwd")skip(1)};
+function aiPoll(){ // 古いAPK：イヤホンの再生ボタンで端末の声が動き出したら止めて、AIの声の再生・停止に読み替える
+  if(typeof NATIVE.hold!=="function"){let st;try{st=JSON.parse(NATIVE.state())}catch(e){}
+    if(st&&st.playing){NATIVE.pause();if(playing)stop();else if(Date.now()-ai.extAt>1500)play()}}
+  if(playing)ui();
+}
+
 /* ---------- playback ---------- */
 function curPos(){
+  if(ai.act)return playing?aiPos():pos;
   if(NATIVE)return (playing&&nst)?nst.pos:pos;
   if(!playing)return pos;
   if(lastBoundary!=null)return Math.min(uttBase+uttLen,lastBoundary);
@@ -263,6 +385,8 @@ function curPos(){
 }
 const AHEAD=40; let qNext=0, qMy=0;
 function speakFrom(p){
+  if(!aiSkip&&aiUsable()&&p<ed.value.length){aiFrom(Math.max(0,p));return}
+  if(ai.act){ai.act=false;ai.au.pause();aiHold(false)}
   if(NATIVE){nativePlay(Math.max(0,Math.min(p,ed.value.length)));return}
   if(!synth){toast("このブラウザは読み上げに対応していません");return}
   build(); const my=++token; qMy=my; queued=0; synth.cancel();
@@ -331,9 +455,9 @@ function play(){
   if(pos>=ed.value.length)pos=0;
   playing=true; ed.blur(); lockWake(); keepAlive(true); queued=0; speakFrom(snap(pos));
 }
-function stop(){if(NATIVE){try{nst=JSON.parse(NATIVE.state())}catch(e){}NATIVE.pause()}pos=curPos();playing=false;token++;queued=0;if(synth)synth.cancel();keepAlive(false);releaseWake();ui();persist()}
+function stop(){if(ai.act){pos=curPos();playing=false;ai.wait=false;ai.au.pause();aiHold(false);keepAlive(false);releaseWake();ui();persist();return}if(NATIVE){try{nst=JSON.parse(NATIVE.state())}catch(e){}NATIVE.pause()}pos=curPos();playing=false;token++;queued=0;if(synth)synth.cancel();keepAlive(false);releaseWake();ui();persist()}
 function finish(){playing=false;pos=ed.value.length;keepAlive(false);releaseWake();ui();persist();toast("最後まで読みました")}
-function natSeek(p){if(NATIVE&&natText===ed.value&&typeof NATIVE.seek==="function")try{NATIVE.seek(p);lastNat=null}catch(e){}} // 一時停止中の移動をAndroid側にも伝える
+function natSeek(p){if(NATIVE&&!ai.act&&natText===ed.value&&typeof NATIVE.seek==="function")try{NATIVE.seek(p);lastNat=null}catch(e){}} // 一時停止中の移動をAndroid側にも伝える
 function skip(dir){
   const sec=dir<0?S.back:S.fwd;
   const chars=Math.round(sec*S.cps*S.rate);
@@ -365,24 +489,48 @@ function ui(){
   $("eta").textContent="残り "+fmt((L-p)/(S.cps*S.rate));
   $("playIco").innerHTML=playing?'<path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/>':'<path d="M7 4.5v15l13-7.5z"/>';
   $("play").setAttribute("aria-label",playing?"一時停止":"再生");
-  if(playing){const s=ed.value.slice(uttBase,uttBase+uttLen).replace(/\s+/g," ").trim();$("cur").innerHTML="";const b=document.createElement("b");b.textContent=s;$("cur").append("▶ ",b)}
+  if(ai.act&&playing){if(ai.wait||ai.sw){$("cur").textContent="✨ AIの声を準備中…"}build();const c=chunks[Math.min(chunkAt(p),chunks.length-1)];if(c){uttBase=c.s;uttLen=c.e-c.s}}
+  if(ai.act&&playing&&(ai.wait||ai.sw)){}
+  else if(playing){const s=ed.value.slice(uttBase,uttBase+uttLen).replace(/\s+/g," ").trim();$("cur").innerHTML="";const b=document.createElement("b");b.textContent=s;$("cur").append("▶ ",b)}
   else $("cur").textContent=p>0&&p<L?"一時停止中・続きから再生します":"停止中";
   $("backN").textContent=S.back; $("fwdN").textContent=S.fwd;
   $("back").setAttribute("aria-label",S.back+"秒戻る"); $("fwd").setAttribute("aria-label",S.fwd+"秒進む");
-  document.querySelectorAll("#speeds .chip").forEach(c=>c.setAttribute("aria-pressed",+c.dataset.r===S.rate));
+  $("aiChip").setAttribute("aria-pressed",S.ai);$("aiOn").setAttribute("aria-pressed",S.ai);$("aiOn").textContent=S.ai?"AIの声：オン":"AIの声：オフ";
+  document.querySelectorAll("#speeds .chip[data-r]").forEach(c=>c.setAttribute("aria-pressed",+c.dataset.r===S.rate));
   $("docName").innerHTML=""; $("docName").append(curTitle||"新しいテキスト"); if(curId&&items.some(x=>x.id===curId)){const sm=document.createElement("small");sm.textContent="保存済み";$("docName").append(sm)}
   $("cpsNow").textContent=S.cps.toFixed(1);
 }
-setInterval(()=>{if(NATIVE)nativePoll();else if(playing)ui()},400);
+setInterval(()=>{if(NATIVE&&ai.act)aiPoll();else if(NATIVE)nativePoll();else if(playing)ui()},400);
 
-RATES.forEach(r=>{const b=document.createElement("button");b.className="chip";b.dataset.r=r;b.textContent=r.toFixed(1)+"×";b.onclick=()=>{S.rate=r;saveS();if(playing)speakFrom(snap(curPos()));ui()};$("speeds").appendChild(b)});
+RATES.forEach(r=>{const b=document.createElement("button");b.className="chip";b.dataset.r=r;b.textContent=r.toFixed(1)+"×";b.onclick=()=>{S.rate=r;saveS();if(ai.act){ai.au.playbackRate=ai.au.defaultPlaybackRate=r;if(playing)aiHold(true)}else if(playing)speakFrom(snap(curPos()));ui()};$("speeds").appendChild(b)});
+$("aiChip").onclick=()=>setAi(!S.ai);
+function setAi(on){S.ai=on;if(on){ai.rest={};LS.set("yn.airest",{})}saveS();const p=playing;if(p){const q=snap(curPos());stop();playing=true;keepAlive(true);lockWake();speakFrom(q)}ui();toast(on?"AIの声：オン（文章をGoogleのAIに送ります）":"AIの声：オフ（端末の声）")}
+$("aiOn").onclick=()=>setAi(!S.ai);
+AI_VOICES.forEach(v=>{const o=document.createElement("option");o.value=v[0];o.textContent=v[1]+"（"+v[0]+"）";$("aiVoice").appendChild(o)});$("aiVoice").value=S.aiVoice;
+$("aiVoice").onchange=e=>{S.aiVoice=e.target.value;saveS();if(ai.act&&playing)speakFrom(snap(curPos()))};
+let aiT=new Audio();
+$("aiTest").onclick=async()=>{const b=$("aiTest");if(playing)stop();b.disabled=true;b.textContent="作っています…";
+  try{const w=await aiSynth("こんにちは。この声で、文章を読み上げます。どうでしょう、聞きやすいですか？",S.aiVoice,()=>true);aiT.src=URL.createObjectURL(w);aiT.defaultPlaybackRate=S.rate;await aiT.play();$("aiNote2").textContent=""}
+  catch(e){$("aiNote2").textContent="試せませんでした："+e.message+(ai.last?"（"+ai.last+"）":"")}
+  b.disabled=false;b.textContent="AIの声を試す"};
+function setTap(){ed.inputMode=S.tap==="play"?"none":"text";[...$("segTap").children].forEach(b=>b.setAttribute("aria-pressed",b.dataset.v===S.tap))}
+[["play","そこから読む"],["edit","文字を直す"]].forEach(([v,l])=>{const b=document.createElement("button");b.className="chip";b.dataset.v=v;b.textContent=l;b.onclick=()=>{S.tap=v;saveS();setTap()};$("segTap").appendChild(b)});setTap();
 function seg(el,key){SECS.forEach(s=>{const b=document.createElement("button");b.className="chip";b.textContent=s+"秒";b.onclick=()=>{S[key]=s;saveS();paint();ui();if(NATIVE)NATIVE.setSkip(S.back,S.fwd)};el.appendChild(b)});const paint=()=>[...el.children].forEach((b,i)=>b.setAttribute("aria-pressed",SECS[i]===S[key]));paint()}
 seg($("segBack"),"back"); seg($("segFwd"),"fwd");
 $("resetCps").onclick=()=>{S.cps=7;saveS();ui();toast("学習をリセットしました")};
 
 let pt;function persist(){clearTimeout(pt);pt=setTimeout(()=>LS.set("yn.draft",{text:ed.value,pos:curPos(),id:curId,title:curTitle}),300)}
 ed.addEventListener("input",()=>{if(playing)stop();if(pos>ed.value.length)pos=ed.value.length;persist();ui()});
-ed.addEventListener("focus",()=>{if(playing)stop()});
+ed.addEventListener("focus",()=>{if(playing&&S.tap!=="play")stop()});
+/* 本文をタップした場所から読む。長押しで範囲を選んだときは何もしない */
+ed.addEventListener("click",()=>setTimeout(()=>{
+  if(S.tap!=="play"||!ed.value.trim()||ed.selectionStart!==ed.selectionEnd)return;
+  const p=ed.selectionStart;if(p>=ed.value.length)return;
+  const top=ed.scrollTop;pos=snap(p);
+  if(playing)speakFrom(pos);else play();
+  if(matchMedia("(pointer:fine)").matches)ed.focus({preventScroll:true});else ed.blur();
+  ed.scrollTop=top;persist();
+},0));
 
 /* ---------- file / clear ---------- */
 $("nOpen").onclick=()=>$("file").click();

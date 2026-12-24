@@ -68,6 +68,30 @@ public class Engine implements TextToSpeech.OnInitListener {
 
     Runnable listener; // set by PlaybackService
 
+    // AIの声：音は画面側（WebView）が鳴らし、ここは常駐・通知・イヤホンのボタンだけを受け持つ
+    interface Cmd { void send(String c); }
+    volatile boolean ext = false;
+    volatile Cmd cmd;
+
+    void hold(boolean on, String t, float r) {
+        ext = true;
+        title = t;
+        rate = r;
+        gen++;
+        try { tts.stop(); } catch (Exception ignored) { }
+        playing = on;
+        if (on) { startSilence(); acquireWake(); startService(); }
+        else { stopSilence(); releaseWake(); }
+        changed();
+    }
+
+    private boolean toPage(String c) {
+        if (!ext) return false;
+        Cmd k = cmd;
+        if (k != null) k.send(c);
+        return true;
+    }
+
     private Engine(Context c) {
         ctx = c;
         am = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
@@ -131,6 +155,7 @@ public class Engine implements TextToSpeech.OnInitListener {
 
     // ---------- commands (call on main thread) ----------
     void play(String json) {
+        ext = false;
         try {
             JSONObject o = new JSONObject(json);
             text = o.optString("text", "");
@@ -159,6 +184,7 @@ public class Engine implements TextToSpeech.OnInitListener {
     }
 
     void resume() {
+        if (toPage("play")) return;
         if (text.isEmpty() || cs.length == 0) return;
         int p = currentPos();
         if (p >= text.length()) p = 0;
@@ -167,6 +193,7 @@ public class Engine implements TextToSpeech.OnInitListener {
     }
 
     void pause() {
+        if (toPage("pause")) return;
         if (!playing) return;
         pos = currentPos();
         playing = false;
@@ -178,6 +205,7 @@ public class Engine implements TextToSpeech.OnInitListener {
     }
 
     void skip(int dir) {
+        if (toPage(dir < 0 ? "back" : "fwd")) return;
         int sec = dir < 0 ? back : fwd;
         int chars = Math.round(sec * cps * rate);
         seek(currentPos() + dir * chars);
@@ -192,6 +220,7 @@ public class Engine implements TextToSpeech.OnInitListener {
 
     void setRate(float r) {
         rate = r;
+        if (ext) { changed(); return; }
         if (playing) startAt(snap(currentPos()));
         else changed();
     }
@@ -199,6 +228,7 @@ public class Engine implements TextToSpeech.OnInitListener {
     void setVoice(String name) {
         voiceName = name == null ? "" : name;
         applyVoice();
+        if (ext) return;
         if (playing) startAt(snap(currentPos()));
     }
 
