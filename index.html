@@ -338,7 +338,7 @@ async function aiTry(model,text,voice,live){
         j=await r.json().catch(()=>({}));
       }catch(e){why=navigator.onLine===false?"電波がありません":"通信エラー";if(!live())throw e;if(navigator.onLine===false)throw new Error(why);await sleep(2000);continue}finally{clearTimeout(to)}
       if(r.ok){let b="";(j.steps||[]).forEach(s=>{if(s.type==="model_output")(s.content||[]).forEach(c=>{if(c.type==="audio"&&c.data)b=c.data})});
-        if(b){const w=aiWav(b);if((w.size-44)/48000<=text.length*.28+6)return w;why="AIの声が乱れました";continue}why="音声が返ってきませんでした";continue}
+        if(b){const w=aiWav(b);if((w.size-44)/48000<=text.length*.28+6)return w;why="AIの声が乱れました"}else why="音声が返ってきませんでした";break}
       const m=JSON.stringify(j);why="Gemini "+r.status;ai.last=r.status+" "+(((j.error||{}).message)||"").slice(0,160);
       if(r.status===429){why="今日の無料枠を使い切りました";const s=(m.match(/retry in ([\d.]+)s/i)||m.match(/"retryDelay":"([\d.]+)s/)||[])[1];
         if(/per.?day|daily/i.test(m)||!s||+s>70||n===2){ai.rest[model]=Date.now()+3*3600000;LS.set("yn.airest",ai.rest);break}
