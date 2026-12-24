@@ -278,7 +278,7 @@ function aiPos(){
   return pos=g.s+lo;
 }
 function aiSplit(p){ // 最初は短く（すぐ鳴らす）、あとは長く（回数の節約）
-  build();const out=[],size=[140,350,700,900];let c=null;
+  build();const out=[],size=[140,300,500,600];let c=null;
   for(let i=chunkAt(p);i<chunks.length;i++){const s=Math.max(p,chunks[i].s),e=chunks[i].e,lim=size[Math.min(out.length,3)];
     if(c&&e-c.s>lim){out.push(c);c=null}
     if(c)c.e=e;else c={s,e}}
@@ -294,7 +294,7 @@ async function aiKey(){
     if(g){const f=(await ghFetch("/gists/"+g.id)).files["daily-check.json"];const t=f.truncated?await (await fetch(f.raw_url,{cache:"no-store"})).text():f.content;
       const z=((JSON.parse(t).settings||{}).gemini||{}).k2;if(z&&(ai.key=un(z))){LS.set("yn.aik",z);return ai.key}}
     if(list.length<100)break}
-  throw new Error("Geminiのキーが見つかりません。毎日チェックの「AIの設定」に入れると使えます");
+  throw Object.assign(new Error("Geminiのキーが見つかりません。毎日チェックの「AIの設定」に入れると使えます"),{fatal:true});
 }
 const aiDB=new Promise(r=>{try{const q=indexedDB.open("yn-ai",1);q.onupgradeneeded=()=>q.result.createObjectStore("a",{keyPath:"k"});q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}catch(e){r(null)}});
 const aiReq=(mode,f)=>aiDB.then(db=>db&&new Promise(r=>{try{const t=db.transaction("a",mode),q=f(t.objectStore("a"));t.oncomplete=()=>r(q&&q.result);t.onerror=t.onabort=()=>r(null)}catch(e){r(null)}}));
@@ -312,34 +312,45 @@ function aiWav(b64){
 }
 async function aiSynth(text,voice,live){
   const k=voice+"|"+text,hit=await aiReq("readonly",s=>s.get(k));if(hit&&hit.blob)return hit.blob;
-  let why="AIの声が使えません";
-  for(const model of AI_MODELS){
+  const wait=9000+text.length*70; // 普段の2倍ほど待っても来なければ、次のモデルにも頼む（返事が来ないままになることがある）
+  const blob=await new Promise((ok,ng)=>{
+    let left=0,next=0,done=false,why="";const timers=[];
+    const go=()=>{if(done||next>=AI_MODELS.length||!live()&&left)return;const m=AI_MODELS[next++];left++;
+      timers.push(setTimeout(go,wait));
+      aiTry(m,text,voice,()=>!done&&live()).then(b=>{if(!done){done=true;timers.forEach(clearTimeout);ok(b)}},e=>{left--;if(!why||e.message!=="stop")why=e.message;if(done)return;if(next<AI_MODELS.length&&why!=="stop"&&!e.fatal)go();else if(!left){done=true;timers.forEach(clearTimeout);ng(new Error(why))}})};
+    go();
+  });
+  aiKeep(k,blob);return blob;
+}
+async function aiTry(model,text,voice,live){
+  let why="今日の無料枠を使い切りました";
+  {
     for(let n=0;n<3&&!(ai.rest[model]>Date.now());n++){
       const key=await aiKey();
       const tm=()=>ai.times[model]=(ai.times[model]||[]).filter(t=>Date.now()-t<61000);
       while(tm().length>=3&&!(ai.rest[model]>Date.now())){await sleep(500);if(!live())throw new Error("stop")} // 無料枠はモデルごとに1分3回まで
-      if(ai.rest[model]>Date.now()){why="今日の無料枠を使い切りました";break}
+      if(ai.rest[model]>Date.now())break;
       tm().push(Date.now());
-      const ac=new AbortController(),to=setTimeout(()=>ac.abort(),150000);let r,j={};
+      const ac=new AbortController(),to=setTimeout(()=>ac.abort(),25000+text.length*120);let r,j={};
       try{
         r=await fetch("https://generativelanguage.googleapis.com/v1beta/interactions",{method:"POST",signal:ac.signal,headers:{"Content-Type":"application/json","x-goog-api-key":key},
           body:JSON.stringify({model,input:[{type:"user_input",content:[{type:"text",text:text.replace(/</g,"〈").replace(/>/g,"〉"),annotations:[{type:"speech_metadata",style:AI_STYLE}]}]}],response_format:{type:"audio"},generation_config:{speech_config:[{voice}]}})});
         j=await r.json().catch(()=>({}));
       }catch(e){why=navigator.onLine===false?"電波がありません":"通信エラー";if(!live())throw e;if(navigator.onLine===false)throw new Error(why);await sleep(2000);continue}finally{clearTimeout(to)}
       if(r.ok){let b="";(j.steps||[]).forEach(s=>{if(s.type==="model_output")(s.content||[]).forEach(c=>{if(c.type==="audio"&&c.data)b=c.data})});
-        if(b){const blob=aiWav(b);aiKeep(k,blob);return blob}why="音声が返ってきませんでした";continue}
+        if(b){const w=aiWav(b);if((w.size-44)/48000<=text.length*.28+6)return w;why="AIの声が乱れました";continue}why="音声が返ってきませんでした";continue}
       const m=JSON.stringify(j);why="Gemini "+r.status;ai.last=r.status+" "+(((j.error||{}).message)||"").slice(0,160);
       if(r.status===429){why="今日の無料枠を使い切りました";const s=(m.match(/retry in ([\d.]+)s/i)||m.match(/"retryDelay":"([\d.]+)s/)||[])[1];
         if(/per.?day|daily/i.test(m)||!s||+s>70||n===2){ai.rest[model]=Date.now()+3*3600000;LS.set("yn.airest",ai.rest);break}
         await sleep((+s+1)*1000);if(!live())throw new Error("stop");continue}
-      if(r.status===401||r.status===403||/API.?key/i.test(m)){ai.key="";if(n===0){LS.set("yn.aik","");continue}throw new Error("Geminiのキーが使えません（"+r.status+"）")}
+      if(r.status===401||r.status===403||/API.?key/i.test(m)){ai.key="";if(n===0){LS.set("yn.aik","");continue}throw Object.assign(new Error("Geminiのキーが使えません（"+r.status+"）"),{fatal:true})}
       if(r.status>=500){await sleep(3000);continue}
       break; // このモデルでは受け付けない → 次のモデル
     }
   }
   throw new Error(why);
 }
-function aiLoad(i){ // 今の分と、その先2つを用意する
+function aiLoad(i){ // 今の分と、その先2つを用意する。Geminiはまれに、短い文に何分もの音声を作り続けて暴走する。長すぎる音声は捨てる（aiTry）
   const gen=ai.gen;
   for(let j=i;j<Math.min(ai.segs.length,i+3);j++){const g=ai.segs[j];if(g.st)continue;g.st="load";
     aiSynth(ai.text.slice(g.s,g.e),ai.voice,()=>gen===ai.gen&&playing&&ai.act).then(b=>{g.url=URL.createObjectURL(b);g.st="ok"},e=>{g.st=e.message==="stop"?"":"ng";g.why=e.message})
