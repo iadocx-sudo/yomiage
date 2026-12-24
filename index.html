@@ -370,9 +370,9 @@ async function aiLive(me,text,live,push){ // Gemini Live に原稿を朗読さ�
       const c=j.serverContent;if(!c)return;if(c.outputTranscription)tr+=c.outputTranscription.text||"";
       try{for(const q of(c.modelTurn||{}).parts||[]){const d=q.inlineData;if(!d||!d.data)continue;got+=d.data.length*.75/48000;alive(12000);if(push(d.data,+((d.mimeType||"").match(/rate=(\d+)/)||[])[1]||24000)===false)return end(ng,new Error("stop"))}}
       catch(x){return end(ng,x)}
-      if(c.generationComplete||c.turnComplete||c.interrupted){ // 音声はここで全部届いている。読み飛ばしがないかを、長さと文字起こしで確かめる
+      if(c.generationComplete||c.turnComplete||c.interrupted){ // 音声はここで全部届いている。読み飛ばしを、長さ（普通は1秒に約5字。799字で77秒だけの回が実際にあった）と文字起こしで見つける
         const a=aiNorm(text).length,b=aiNorm(tr).length;
-        if(!got)end(ng,new Error("音声が返ってきませんでした"));else if(got<a*.08||b&&a>40&&(b<a*.75||b>a*1.35))end(ng,new Error("AIの声が乱れました"));else end(ok)}
+        if(!got)end(ng,new Error("音声が返ってきませんでした"));else if(a>40&&got<a*.135||b&&a>40&&(b<a*.75||b>a*1.35))end(ng,new Error("AIの声が乱れました"));else end(ok)}
     };
     ws.onclose=e=>{ai.last="Live "+e.code+" "+String(e.reason).slice(0,160);if(/quota|exhaust|rate.?limit|billing/i.test(e.reason)&&!over){rest(1);end(ng,new Error("AIの声の無料枠を使い切りました"))}else end(ng,new Error(got?"通信が途切れました":"通信エラー"))};
   });
